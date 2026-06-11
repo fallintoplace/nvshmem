@@ -137,6 +137,8 @@ struct Mock_nvshmemi_cuda_function_table {
                                                    CUdeviceptr addr, unsigned long long flags));
     MOCK_METHOD2(pfn_cuMemAddressFree, CUresult(CUdeviceptr ptr, size_t size));
     MOCK_METHOD1(pfn_cuMemRelease, CUresult(CUmemGenericAllocationHandle handle));
+    MOCK_METHOD2(pfn_cuMemRetainAllocationHandle,
+                 CUresult(CUmemGenericAllocationHandle *handle, void *addr));
     MOCK_METHOD4(pfn_cuMemExportToShareableHandle,
                  CUresult(void *shareableHandle, CUmemGenericAllocationHandle handle,
                           CUmemAllocationHandleType handleType, unsigned long long flags));
@@ -290,6 +292,9 @@ CUresult pfn_cuMemUnmap(CUdeviceptr ptr, size_t size) { return mnvcft->pfn_cuMem
 CUresult pfn_cuMemRelease(CUmemGenericAllocationHandle handle) {
     return mnvcft->pfn_cuMemRelease(handle);
 }
+CUresult pfn_cuMemRetainAllocationHandle(CUmemGenericAllocationHandle *handle, void *addr) {
+    return mnvcft->pfn_cuMemRetainAllocationHandle(handle, addr);
+}
 CUresult pfn_cuMemExportToShareableHandle(void *shareableHandle,
                                           CUmemGenericAllocationHandle handle,
                                           CUmemAllocationHandleType handleType,
@@ -387,9 +392,63 @@ static nvshmemi_cuda_fn_table initialize_CUDA_fn_table() {
         .pfn_cuMulticastGetGranularity = NULL,
         .pfn_cuStreamWriteValue64 = NULL,
         .pfn_cuStreamWaitValue64 = NULL,
+        .pfn_cuMemRetainAllocationHandle = &pfn_cuMemRetainAllocationHandle,
         .pfn_cuInit = NULL,
         .pfn_cuGetProcAddress = NULL};
     return new_cuda_fn_table;
+}
+
+TEST(mmap_mem, retain_allocation_handle_failure_does_not_release_handle) {
+    nvshmemi_mem_p2p_transport::destroy_instance();
+    nvshmemi_mem_remote_transport::destroy_instance();
+
+    memset(&state, 0, sizeof(state));
+    state.mype = 0;
+    state.npes = 1;
+    state.num_initialized_transports = 0;
+
+    nvshmemi_options.ENABLE_ERROR_CHECKS = 0;
+    nvshmemi_device_state.enable_rail_opt = false;
+
+    bootstrap_handle_t new_bootstrap_handle = initialize_bootstrap_handle();
+    nvshmemi_boot_handle = new_bootstrap_handle;
+
+    struct nvshmemi_cuda_fn_table new_cuda_fn_table = initialize_CUDA_fn_table();
+    nvshmemi_cuda_syms = &new_cuda_fn_table;
+
+    mbh = new Mock_bootstrap_handle();
+    mnvcft = new Mock_nvshmemi_cuda_function_table();
+    mggf = new Mock_general_global_functions();
+
+    int value = 42;
+    mmspace = new Mock_mspace(&value, 1);
+
+    mnvmpt = nvshmemi_mem_p2p_transport::get_instance(state.mype, state.npes);
+    mnvmrt = nvshmemi_mem_remote_transport::get_instance();
+
+    EXPECT_CALL(*mnvmpt, get_mem_handle_type())
+        .WillOnce(Return(CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR));
+    EXPECT_CALL(*mmspace, track_large_chunks(1)).Times(2).WillRepeatedly(Return(0));
+
+    nvshmemi_symmetric_heap_vidmem_dynamic_vmm *heap =
+        new nvshmemi_symmetric_heap_vidmem_dynamic_vmm(&state);
+    mnvmpt->set_mem_granularity_(*heap, 1);
+    EXPECT_EQ(mnvmpt->setup_mspace_(*heap), 0);
+
+    int buffer = 0;
+    EXPECT_CALL(*mnvcft, pfn_cuMemRetainAllocationHandle(_, static_cast<void *>(&buffer)))
+        .WillOnce(Return(CUDA_ERROR_INVALID_VALUE));
+    EXPECT_CALL(*mnvcft, pfn_cuMemRelease(_)).Times(0);
+    EXPECT_CALL(*mnvcft, pfn_cuMemAddressFree(_, _)).WillOnce(Return(CUDA_SUCCESS));
+
+    void *ptr = heap->mmap_mem(&buffer, 1, nullptr, 0);
+    EXPECT_EQ(ptr, nullptr);
+
+    delete heap;
+    delete mnvcft;
+    delete mbh;
+    delete mggf;
+    delete mmspace;
 }
 
 TEST(map_heap_chunk, tested_with_heapAllocate) {

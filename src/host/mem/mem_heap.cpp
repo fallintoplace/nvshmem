@@ -2594,7 +2594,8 @@ int nvshmemi_symmetric_heap_vidmem_dynamic_vmm::check_user_buffer_for_mmap(
     nvshmemi_state_t *state = get_state();
     size_t userAllocGran;
     CUmemAllocationProp userAllocProp;
-    CUmemGenericAllocationHandle userAllocHandle;
+    CUmemGenericAllocationHandle userAllocHandle{};
+    bool retainedAllocHandle = false;
 
     status = (size == 0);
     NVSHMEMI_NZ_ERROR_JMP(status, NVSHMEMX_ERROR_SYMMETRY, return_out, "size argument is zero\n");
@@ -2616,6 +2617,7 @@ int nvshmemi_symmetric_heap_vidmem_dynamic_vmm::check_user_buffer_for_mmap(
                           "Failed to get user alloc handle for buffer %p. Please check if buffer "
                           "is allocated using CUDA VMM API\n",
                           ptr);
+    retainedAllocHandle = true;
 
     // Check if allocation is done for one of the supported types.
     status = CUPFN(nvshmemi_cuda_syms,
@@ -2678,11 +2680,13 @@ int nvshmemi_symmetric_heap_vidmem_dynamic_vmm::check_user_buffer_for_mmap(
                           "Failed to get allocation granularity of user buffer %p\n", ptr);
 
 out:
-    cuMemRelease_status = CUPFN(nvshmemi_cuda_syms, cuMemRelease(userAllocHandle));
-    if (!status) {
-        status = cuMemRelease_status;
-        NVSHMEMI_CU_NE_ERROR_JMP(nvshmemi_cuda_syms, cuMemRelease_status, CUDA_SUCCESS, NVSHMEMX_ERROR_INTERNAL,
-                              return_out, "cuMemRelease failed \n");
+    if (retainedAllocHandle) {
+        cuMemRelease_status = CUPFN(nvshmemi_cuda_syms, cuMemRelease(userAllocHandle));
+        if (!status) {
+            status = cuMemRelease_status;
+            NVSHMEMI_CU_NE_ERROR_JMP(nvshmemi_cuda_syms, cuMemRelease_status, CUDA_SUCCESS, NVSHMEMX_ERROR_INTERNAL,
+                                  return_out, "cuMemRelease failed \n");
+        }
     }
 return_out:
     return status;

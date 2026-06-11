@@ -60,6 +60,8 @@ class nvshmemi_mem_p2p_transport {
         heap.mem_granularity_ = size;
     }
 
+    int setup_mspace_(nvshmemi_symmetric_heap &heap) { return heap.setup_mspace(); }
+
     void set_heap_size_(nvshmemi_symmetric_heap &heap, size_t size) { heap.heap_size_ = size; }
     void set_heap_base_(nvshmemi_symmetric_heap &heap) {
         auto &storage = heap_base_storage_[&heap];
